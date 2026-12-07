@@ -1,0 +1,7 @@
+requests>=2.32
+tenacity>=8.2
+pydantic-settings>=2.4
+duckdb>=1.1
+fsspec>=2024.6
+s3fs>=2024.6
+psycopg[binary]>=3.2
