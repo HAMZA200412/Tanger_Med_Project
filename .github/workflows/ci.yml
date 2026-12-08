@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installer le pipeline et les outils
+        run: pip install -e services/pipeline -r services/pipeline/requirements-dev.txt
+      - name: Vérifier le style
+        run: ruff check services/pipeline/src services/pipeline/tests
+      - name: Tests unitaires
+        run: pytest services/pipeline/tests
+      - name: Valider la configuration Compose
+        run: docker compose config --quiet
+      - name: Construire les images
+        run: docker compose build
+      - name: Démarrer les services applicatifs
+        run: docker compose up -d --wait postgres seaweedfs api dashboard gateway
+      - name: Vérifier l'entrée API via NGINX
+        run: curl --fail --retry 20 --retry-delay 3 http://localhost:8080/api/health
+      - name: Arrêter les services
+        if: always()
+        run: docker compose down -v

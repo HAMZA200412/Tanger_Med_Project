@@ -1,0 +1,18 @@
+{
+  "identities": [
+    {
+      "name": "ais-pipeline",
+      "credentials": [
+        {
+          "accessKey": "admin",
+          "secretKey": "Seaweed2025"
+        }
+      ],
+      "actions": [
+        "Admin",
+        "Read",
+        "Write"
+      ]
+    }
+  ]
+}
