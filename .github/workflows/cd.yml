@@ -1,0 +1,71 @@
+
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tanger-med-local-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Check Docker
+        run: |
+          docker info
+          docker compose version
+
+      - name: Check local environment
+        run: |
+          test -f /home/hamza/tanger_Med_Project/.env
+          echo "Local environment file found."
+
+      - name: Validate Compose
+        run: |
+          docker compose -p tanger_med_project \
+            --env-file /home/hamza/tanger_Med_Project/.env \
+            config --quiet
+
+      - name: Build images
+        run: |
+          docker compose -p tanger_med_project \
+            --env-file /home/hamza/tanger_Med_Project/.env \
+            build
+
+      - name: Deploy services
+        run: |
+          docker compose -p tanger_med_project \
+            --env-file /home/hamza/tanger_Med_Project/.env \
+            up -d --wait postgres seaweedfs api dashboard gateway
+
+      - name: Verify API
+        run: |
+          curl --fail --silent --show-error \
+            --retry 20 --retry-delay 3 --retry-connrefused \
+            http://localhost:8080/api/health
+
+      - name: Show services
+        run: |
+          docker compose -p tanger_med_project \
+            --env-file /home/hamza/tanger_Med_Project/.env \
+            ps
