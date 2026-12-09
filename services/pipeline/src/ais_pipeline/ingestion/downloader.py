@@ -138,7 +138,11 @@ def download_day(
                 day, data_path,
             )
             previous = json.loads(lake.read_text(manifest_path))
-            log.info("[MANIFEST][SUCCESS] date=%s path=%s status=already_present", day, manifest_path)
+            log.info(
+                "[MANIFEST][SUCCESS] date=%s path=%s status=already_present",
+                day,
+                manifest_path,
+            )
             return DownloadResult(**{**previous, "status": "skipped"})
 
     settings.work_dir.mkdir(parents=True, exist_ok=True)
@@ -188,7 +192,12 @@ def download_day(
     except Exception:
         log.exception("[MANIFEST][FAILED] date=%s path=%s", day, manifest_path)
         raise
-    log.info("[BRONZE_STORAGE][SUCCESS] date=%s path=%s size_mo=%.1f", day, result.lake_path, size / 1e6)
+    log.info(
+        "[BRONZE_STORAGE][SUCCESS] date=%s path=%s size_mo=%.1f",
+        day,
+        result.lake_path,
+        size / 1e6,
+    )
     return result
 
 

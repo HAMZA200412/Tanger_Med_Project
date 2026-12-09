@@ -37,7 +37,11 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
     try:
         lake = Lake(settings)
-        log.info("[DATA_LAKE][SUCCESS] storage=%s uri=%s", "SeaweedFS/S3" if settings.lake_is_s3 else "local", settings.lake_uri)
+        log.info(
+            "[DATA_LAKE][SUCCESS] storage=%s uri=%s",
+            "SeaweedFS/S3" if settings.lake_is_s3 else "local",
+            settings.lake_uri,
+        )
         con = connect(settings)
         log.info("[DUCKDB][SUCCESS] connection ready")
     except Exception:
@@ -47,7 +51,11 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         results = download_range(settings, lake)
     except Exception:
-        log.exception("[NOAA_DOWNLOAD][FAILED] period=%s..%s", settings.start_date, settings.end_date)
+        log.exception(
+            "[NOAA_DOWNLOAD][FAILED] period=%s..%s",
+            settings.start_date,
+            settings.end_date,
+        )
         raise
     if not results:
         log.error("[PIPELINE][FAILED] aucun fichier ingéré sur la période demandée")

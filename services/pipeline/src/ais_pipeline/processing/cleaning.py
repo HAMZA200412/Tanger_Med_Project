@@ -32,7 +32,8 @@ def transform_day(con: duckdb.DuckDBPyConnection, lake: Lake, day: date, work_di
         CREATE OR REPLACE TEMP VIEW normalized AS
         SELECT try_cast(mmsi AS BIGINT) mmsi, try_cast(base_date_time AS TIMESTAMP) base_date_time,
           try_cast(longitude AS DOUBLE) longitude, try_cast(latitude AS DOUBLE) latitude,
-          try_cast(sog AS DOUBLE) sog, try_cast(cog AS DOUBLE) cog, try_cast(heading AS DOUBLE) heading,
+          try_cast(sog AS DOUBLE) sog, try_cast(cog AS DOUBLE) cog,
+          try_cast(heading AS DOUBLE) heading,
           vessel_name, imo, call_sign, try_cast(vessel_type AS INTEGER) vessel_type,
           try_cast(status AS DOUBLE) status, try_cast(length AS DOUBLE) length,
           try_cast(width AS DOUBLE) width, try_cast(draft AS DOUBLE) draft,
@@ -47,13 +48,18 @@ def transform_day(con: duckdb.DuckDBPyConnection, lake: Lake, day: date, work_di
           WHEN longitude IS NULL OR longitude < -180 OR longitude > 180 THEN 'invalid_longitude'
           WHEN raw_sog IS NOT NULL AND (sog IS NULL OR sog < 0 OR sog > 102.2) THEN 'invalid_speed'
           WHEN base_date_time IS NULL THEN 'invalid_timestamp'
-          WHEN row_number() OVER (PARTITION BY mmsi, base_date_time ORDER BY vessel_name) > 1 THEN 'duplicate_position'
+          WHEN row_number() OVER (
+            PARTITION BY mmsi, base_date_time ORDER BY vessel_name
+          ) > 1 THEN 'duplicate_position'
           ELSE NULL END AS reject_reason
         FROM normalized
     """)
     quarantine_path = (quarantine_dir / "part-000.parquet").as_posix()
     silver_path = (silver_dir / "part-000.parquet").as_posix()
-    con.execute(f"COPY (SELECT *, reject_reason FROM checked WHERE reject_reason IS NOT NULL) TO '{quarantine_path}' (FORMAT PARQUET)")
+    con.execute(
+        f"COPY (SELECT *, reject_reason FROM checked "
+        f"WHERE reject_reason IS NOT NULL) TO '{quarantine_path}' (FORMAT PARQUET)"
+    )
     # Keep operationally relevant vessel categories; null type is kept for later enrichment.
     con.execute(f"""
         COPY (
@@ -128,5 +134,10 @@ def transform_day(con: duckdb.DuckDBPyConnection, lake: Lake, day: date, work_di
         log.exception("[SILVER_QUALITY_MANIFEST][FAILED] date=%s path=%s", day, quality_path)
         raise
     log.info("[SILVER_QUALITY_MANIFEST][SUCCESS] date=%s path=%s", day, quality_path)
-    log.info("[BRONZE_TO_SILVER][SUCCESS] date=%s kept=%s quarantined=%s", day, counts[1], counts[2])
+    log.info(
+        "[BRONZE_TO_SILVER][SUCCESS] date=%s kept=%s quarantined=%s",
+        day,
+        counts[1],
+        counts[2],
+    )
     return quality
