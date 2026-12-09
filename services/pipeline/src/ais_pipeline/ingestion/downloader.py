@@ -120,21 +120,55 @@ def download_day(
     data_path = lake.path(*bronze_dir(day), file_name(day))
     manifest_path = lake.path(*bronze_dir(day), "_manifest.json")
 
-    expected = remote_size(session, url, settings.http_timeout_s)
+    log.info("[NOAA_DOWNLOAD][STARTED] date=%s url=%s", day, url)
+    try:
+        expected = remote_size(session, url, settings.http_timeout_s)
+    except RemoteFileNotFound:
+        log.warning("[NOAA_DOWNLOAD][SKIPPED] date=%s reason=file_not_published", day)
+        raise
+    except Exception:
+        log.exception("[NOAA_DOWNLOAD][FAILED] date=%s phase=metadata url=%s", day, url)
+        raise
 
     # Idempotence : déjà présent et complet -> on ne retélécharge pas
     if lake.exists(data_path) and lake.exists(manifest_path):
         if expected is None or lake.size(data_path) == expected:
-            log.info("Déjà présent dans Bronze, on saute : %s", data_path)
+            log.info(
+                "[BRONZE_STORAGE][SKIPPED] date=%s reason=already_present path=%s",
+                day, data_path,
+            )
             previous = json.loads(lake.read_text(manifest_path))
+            log.info("[MANIFEST][SUCCESS] date=%s path=%s status=already_present", day, manifest_path)
             return DownloadResult(**{**previous, "status": "skipped"})
 
     settings.work_dir.mkdir(parents=True, exist_ok=True)
     tmp = settings.work_dir / f"{file_name(day)}.part"
-    log.info("Téléchargement de %s", url)
+    log.info("[NOAA_DOWNLOAD][PROGRESS] date=%s transfer=streaming", day)
     try:
-        size, sha256 = _stream_to_file(session, url, tmp, settings.http_timeout_s)
-        lake.upload(tmp, data_path)
+        try:
+            size, sha256 = _stream_to_file(session, url, tmp, settings.http_timeout_s)
+            log.info(
+                "[NOAA_DOWNLOAD][SUCCESS] date=%s size_bytes=%s sha256=%s",
+                day, size, sha256,
+            )
+        except RemoteFileNotFound:
+            log.warning("[NOAA_DOWNLOAD][SKIPPED] date=%s reason=file_not_published", day)
+            raise
+        except Exception:
+            log.exception("[NOAA_DOWNLOAD][FAILED] date=%s phase=transfer url=%s", day, url)
+            raise
+        try:
+            lake.upload(tmp, data_path)
+            log.info(
+                "[BRONZE_STORAGE][SUCCESS] date=%s storage=%s path=%s size_bytes=%s",
+                day, "SeaweedFS/S3" if settings.lake_is_s3 else "local", data_path, size,
+            )
+        except Exception:
+            log.exception(
+                "[BRONZE_STORAGE][FAILED] date=%s storage=%s path=%s",
+                day, "SeaweedFS/S3" if settings.lake_is_s3 else "local", data_path,
+            )
+            raise
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -147,19 +181,41 @@ def download_day(
         downloaded_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         status="downloaded",
     )
-    lake.write_text(manifest_path, json.dumps(asdict(result), indent=2))
-    log.info("Rangé dans Bronze : %s (%.1f Mo)", result.lake_path, size / 1e6)
+    try:
+        log.info("[MANIFEST][STARTED] date=%s path=%s", day, manifest_path)
+        lake.write_text(manifest_path, json.dumps(asdict(result), indent=2))
+        log.info("[MANIFEST][SUCCESS] date=%s path=%s", day, manifest_path)
+    except Exception:
+        log.exception("[MANIFEST][FAILED] date=%s path=%s", day, manifest_path)
+        raise
+    log.info("[BRONZE_STORAGE][SUCCESS] date=%s path=%s size_mo=%.1f", day, result.lake_path, size / 1e6)
     return result
 
 
 def download_range(settings: Settings, lake: Lake) -> list[DownloadResult]:
     results: list[DownloadResult] = []
+    log.info(
+        "[NOAA_DOWNLOAD][STARTED] range_start=%s range_end=%s",
+        settings.start_date, settings.end_date,
+    )
     day = settings.start_date
     with requests.Session() as session:
         while day <= settings.end_date:
             try:
                 results.append(download_day(day, settings, lake, session))
             except RemoteFileNotFound:
-                log.warning("Aucun fichier publié pour %s, on passe au jour suivant", day)
+                log.warning("[NOAA_DOWNLOAD][SKIPPED] date=%s reason=file_not_published", day)
+            except Exception:
+                log.exception("[NOAA_DOWNLOAD][FAILED] date=%s", day)
+                raise
             day += timedelta(days=1)
+    if results:
+        log.info(
+            "[NOAA_DOWNLOAD][SUCCESS] files_available=%s downloaded=%s skipped=%s",
+            len(results),
+            sum(result.status == "downloaded" for result in results),
+            sum(result.status == "skipped" for result in results),
+        )
+    else:
+        log.warning("[NOAA_DOWNLOAD][SKIPPED] reason=no_files_available_for_range")
     return results

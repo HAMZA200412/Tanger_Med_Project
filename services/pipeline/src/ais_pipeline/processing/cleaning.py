@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from pathlib import Path
 
@@ -10,10 +11,13 @@ import duckdb
 
 from ais_pipeline.storage.lake import Lake
 
+log = logging.getLogger(__name__)
+
 
 def transform_day(con: duckdb.DuckDBPyConnection, lake: Lake, day: date, work_dir: Path) -> dict:
     """Validate a Bronze day, quarantine rejected rows, and write analytic Parquet."""
     bronze = lake.uri("bronze", f"date={day:%Y-%m-%d}", f"ais-{day:%Y-%m-%d}.csv.zst")
+    log.info("[BRONZE_TO_SILVER][STARTED] date=%s source=%s", day, bronze)
     silver_dir = work_dir / "silver" / f"date={day:%Y-%m-%d}"
     quarantine_dir = work_dir / "quarantine" / f"date={day:%Y-%m-%d}"
     silver_dir.mkdir(parents=True, exist_ok=True)
@@ -71,11 +75,58 @@ def transform_day(con: duckdb.DuckDBPyConnection, lake: Lake, day: date, work_di
         SELECT reject_reason, count(*) FROM checked
         WHERE reject_reason IS NOT NULL GROUP BY reject_reason
     """).fetchall())
-    lake.upload(quarantine_dir / "part-000.parquet", lake.path("quarantine", f"date={day:%Y-%m-%d}", "part-000.parquet"))
-    lake.upload(silver_dir / "part-000.parquet", lake.path("silver", f"date={day:%Y-%m-%d}", "part-000.parquet"))
+    log.info(
+        "[BRONZE_TO_SILVER][ROWS] date=%s read=%s kept=%s quarantined=%s rejected_by_rule=%s",
+        day, counts[0], counts[1], counts[2], rejected_by_rule,
+    )
+    log.info(
+        "[QUARANTINE_STORAGE][STARTED] date=%s path=%s",
+        day, lake.path("quarantine", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+    )
+    try:
+        lake.upload(
+            quarantine_dir / "part-000.parquet",
+            lake.path("quarantine", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+        )
+    except Exception:
+        log.exception(
+            "[QUARANTINE_STORAGE][FAILED] date=%s path=%s",
+            day, lake.path("quarantine", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+        )
+        raise
+    log.info(
+        "[QUARANTINE_STORAGE][SUCCESS] date=%s path=%s",
+        day, lake.path("quarantine", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+    )
+    log.info(
+        "[SILVER_STORAGE][STARTED] date=%s path=%s",
+        day, lake.path("silver", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+    )
+    try:
+        lake.upload(
+            silver_dir / "part-000.parquet",
+            lake.path("silver", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+        )
+    except Exception:
+        log.exception(
+            "[SILVER_STORAGE][FAILED] date=%s path=%s",
+            day, lake.path("silver", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+        )
+        raise
+    log.info(
+        "[SILVER_STORAGE][SUCCESS] date=%s path=%s",
+        day, lake.path("silver", f"date={day:%Y-%m-%d}", "part-000.parquet"),
+    )
     quality = {
         "day": day.isoformat(), "rows_read": counts[0], "valid_rows": counts[1],
         "rejected_rows": counts[2], "rejected_by_rule": rejected_by_rule,
     }
-    lake.write_text(lake.path("silver", f"date={day:%Y-%m-%d}", "_quality.json"), json.dumps(quality))
+    quality_path = lake.path("silver", f"date={day:%Y-%m-%d}", "_quality.json")
+    try:
+        lake.write_text(quality_path, json.dumps(quality))
+    except Exception:
+        log.exception("[SILVER_QUALITY_MANIFEST][FAILED] date=%s path=%s", day, quality_path)
+        raise
+    log.info("[SILVER_QUALITY_MANIFEST][SUCCESS] date=%s path=%s", day, quality_path)
+    log.info("[BRONZE_TO_SILVER][SUCCESS] date=%s kept=%s quarantined=%s", day, counts[1], counts[2])
     return quality

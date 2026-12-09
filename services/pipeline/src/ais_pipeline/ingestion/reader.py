@@ -97,9 +97,29 @@ def profile(con: duckdb.DuckDBPyConnection, uri: str) -> dict:
 def inspect_bronze_day(day: date, lake: Lake, con: duckdb.DuckDBPyConnection) -> dict:
     """Vérifie le schéma du fichier du jour, calcule son profil et l'écrit dans Bronze."""
     uri = lake.uri(*bronze_dir(day), file_name(day))
-    check_schema(con, uri)
-    report = {"day": day.isoformat(), **profile(con, uri)}
-    lake.write_text(lake.path(*bronze_dir(day), "_profile.json"), json.dumps(report, indent=2))
+    log.info("[BRONZE_SCHEMA][STARTED] date=%s source=%s", day, uri)
+    try:
+        check_schema(con, uri)
+    except Exception:
+        log.exception("[BRONZE_SCHEMA][FAILED] date=%s source=%s", day, uri)
+        raise
+    log.info("[BRONZE_SCHEMA][SUCCESS] date=%s expected_columns=%s", day, len(EXPECTED_SCHEMA))
+
+    log.info("[BRONZE_PROFILE][STARTED] date=%s source=%s", day, uri)
+    try:
+        report = {"day": day.isoformat(), **profile(con, uri)}
+        lake.write_text(
+            lake.path(*bronze_dir(day), "_profile.json"),
+            json.dumps(report, indent=2),
+        )
+    except Exception:
+        log.exception("[BRONZE_PROFILE][FAILED] date=%s", day)
+        raise
+    log.info(
+        "[BRONZE_PROFILE][SUCCESS] date=%s path=%s rows=%s vessels=%s",
+        day, lake.path(*bronze_dir(day), "_profile.json"),
+        report["row_count"], report["vessel_count"],
+    )
     log.info(
         "Profil %s : %s lignes, %s navires", day, f"{report['row_count']:,}", report["vessel_count"]
     )

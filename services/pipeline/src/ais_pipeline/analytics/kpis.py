@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 
 import duckdb
@@ -11,8 +12,14 @@ import psycopg
 from ais_pipeline.config import Settings
 from ais_pipeline.storage.lake import Lake
 
+log = logging.getLogger(__name__)
+
 
 def calculate_and_store(con: duckdb.DuckDBPyConnection, lake: Lake, settings: Settings) -> dict:
+    log.info(
+        "[SILVER_TO_GOLD][STARTED] date_start=%s date_end=%s",
+        settings.start_date, settings.end_date,
+    )
     files = lake.uri("silver", "date=*", "*.parquet")
     con.execute(f"CREATE OR REPLACE TEMP VIEW silver_positions AS SELECT * FROM read_parquet('{files}', hive_partitioning=true)")
     con.execute("""
@@ -70,8 +77,13 @@ def calculate_and_store(con: duckdb.DuckDBPyConnection, lake: Lake, settings: Se
       "data_quality": quality,
       "points_per_vessel": [{"mmsi": row[0], "points": row[1]} for row in counts],
     }
+    log.info(
+        "[KPI_SUMMARY][SUCCESS] vessels=%s top5_count=%s valid_percentage=%s",
+        len(by_vessel), len(tops), quality["valid_percentage"],
+    )
     position_cursor = con.execute("""SELECT mmsi,base_date_time,longitude,latitude,sog,cog,status
       FROM silver_positions WHERE event_date BETWEEN ? AND ? ORDER BY base_date_time""", [settings.start_date, settings.end_date])
+    log.info("[GOLD_POSTGRES][STARTED] period=%s..%s", settings.start_date, settings.end_date)
     with psycopg.connect(settings.postgres_dsn) as db:
       with db.cursor() as cur:
         cur.execute("DELETE FROM vessel_daily_stats WHERE event_date BETWEEN %s AND %s", (settings.start_date, settings.end_date))
@@ -79,21 +91,47 @@ def calculate_and_store(con: duckdb.DuckDBPyConnection, lake: Lake, settings: Se
         for mmsi, name, imo, points, km, quay_s, move_s in by_vessel:
           cur.execute("""INSERT INTO dim_vessel(mmsi,vessel_name,imo) VALUES (%s,%s,%s)
             ON CONFLICT(mmsi) DO UPDATE SET vessel_name=excluded.vessel_name, imo=excluded.imo""", (mmsi,name,imo))
-        while batch := position_cursor.fetchmany(8000):
+        while batch := position_cursor.fetchmany(20000):
           cur.executemany("""INSERT INTO fact_position(mmsi,base_date_time,longitude,latitude,sog,cog,status)
             VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(mmsi,base_date_time) DO UPDATE SET
             longitude=excluded.longitude,latitude=excluded.latitude,sog=excluded.sog,cog=excluded.cog,status=excluded.status""", batch)
+        log.info("[DAILY_AGGREGATION][STARTED]")
         daily = con.execute("""
           SELECT mmsi,event_date,count(*) points,
             coalesce(sum(distance_km) FILTER (WHERE duration_s BETWEEN 1 AND 1800 AND distance_km <= duration_s * 189.274 / 3600),0) distance_km,
-            sum(duration_s) FILTER (WHERE state='quai' AND duration_s BETWEEN 1 AND 1800) quay_s,
-            sum(duration_s) FILTER (WHERE state='mouvement' AND duration_s BETWEEN 1 AND 1800) move_s
+          coalesce(sum(duration_s) FILTER (WHERE state='quai' AND duration_s BETWEEN 1 AND 1800),0) quay_s,
+          coalesce(sum(duration_s) FILTER (WHERE state='mouvement' AND duration_s BETWEEN 1 AND 1800),0) move_s
           FROM measured GROUP BY mmsi,event_date
         """).fetchall()
+        log.info("[DAILY_AGGREGATION][SUCCESS] rows=%s", len(daily))
         cur.executemany("""INSERT INTO vessel_daily_stats(mmsi,event_date,point_count,distance_km,quay_seconds,moving_seconds)
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(mmsi,event_date) DO UPDATE SET point_count=excluded.point_count,
           distance_km=excluded.distance_km,quay_seconds=excluded.quay_seconds,moving_seconds=excluded.moving_seconds""", daily)
-        cur.execute("INSERT INTO data_quality_report(report_date,rows_read,valid_rows,valid_percentage,details) VALUES (%s,%s,%s,%s,%s)", (date.today(),quality["rows_read"],quality["valid_rows"],quality["valid_percentage"],json.dumps(quality)))
+        period_quality = [
+            report for report in quality_rows
+            if settings.start_date.isoformat() <= report.get("day", "") <= settings.end_date.isoformat()
+        ]
+        cur.execute(
+            "DELETE FROM data_quality_report WHERE report_date BETWEEN %s AND %s",
+            (settings.start_date, settings.end_date),
+        )
+        for report in period_quality:
+            rows_read = int(report["rows_read"])
+            valid_rows = int(report["valid_rows"])
+            valid_pct = round(100.0 * valid_rows / rows_read, 2) if rows_read else 0.0
+            cur.execute(
+                """INSERT INTO data_quality_report
+                   (report_date,rows_read,valid_rows,valid_percentage,details)
+                   VALUES (%s,%s,%s,%s,%s)""",
+                (date.fromisoformat(report["day"]), rows_read, valid_rows, valid_pct, json.dumps(report)),
+            )
         cur.execute("INSERT INTO pipeline_runs(start_date,end_date,status,summary) VALUES (%s,%s,'success',%s)", (settings.start_date,settings.end_date,json.dumps(result)))
+    log.info(
+        "[GOLD_POSTGRES][SUCCESS] vessels=%s daily_stats=%s",
+        len(by_vessel), len(daily),
+    )
+    log.info("[GOLD_JSON][STARTED] path=%s", lake.path("gold", "kpis.json"))
     lake.write_text(lake.path("gold", "kpis.json"), json.dumps(result, ensure_ascii=False, indent=2))
+    log.info("[GOLD_JSON][SUCCESS] path=%s", lake.path("gold", "kpis.json"))
+    log.info("[SILVER_TO_GOLD][SUCCESS] period=%s..%s", settings.start_date, settings.end_date)
     return result
