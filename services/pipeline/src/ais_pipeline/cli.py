@@ -12,13 +12,8 @@ import logging
 import sys
 from datetime import date
 
-from ais_pipeline.analytics.kpis import calculate_and_store
 from ais_pipeline.config import Settings
-from ais_pipeline.ingestion.downloader import download_range
-from ais_pipeline.ingestion.reader import inspect_bronze_day
-from ais_pipeline.processing.cleaning import transform_day
-from ais_pipeline.storage.duckdb_client import connect
-from ais_pipeline.storage.lake import Lake
+from ais_pipeline.execution import run_manual_range
 
 log = logging.getLogger("ais_pipeline")
 
@@ -32,80 +27,16 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         raise
     log.info(
         "[PIPELINE][STARTED] period=%s..%s lake=%s",
-        settings.start_date, settings.end_date, settings.lake_uri,
+        settings.start_date,
+        settings.end_date,
+        settings.lake_uri,
     )
-
     try:
-        lake = Lake(settings)
-        log.info(
-            "[DATA_LAKE][SUCCESS] storage=%s uri=%s",
-            "SeaweedFS/S3" if settings.lake_is_s3 else "local",
-            settings.lake_uri,
-        )
-        con = connect(settings)
-        log.info("[DUCKDB][SUCCESS] connection ready")
+        results = run_manual_range(settings)
     except Exception:
-        log.exception("[PIPELINE_INITIALIZATION][FAILED]")
-        raise
-
-    try:
-        results = download_range(settings, lake)
-    except Exception:
-        log.exception(
-            "[NOAA_DOWNLOAD][FAILED] period=%s..%s",
-            settings.start_date,
-            settings.end_date,
-        )
-        raise
-    if not results:
-        log.error("[PIPELINE][FAILED] aucun fichier ingéré sur la période demandée")
+        log.exception("[PIPELINE][FAILED] period=%s..%s", settings.start_date, settings.end_date)
         return 1
-
-    print(f"\n{'Jour':<12}{'Statut':<12}{'Taille':>10}{'Lignes':>14}{'Navires':>10}")
-    for res in results:
-        day = date.fromisoformat(res.day)
-        try:
-            report = inspect_bronze_day(day, lake, con)
-        except Exception:
-            log.exception("[BRONZE_VALIDATION][FAILED] date=%s", day)
-            raise
-        print(
-            f"{res.day:<12}{res.status:<12}{res.size_bytes / 1e6:>8.1f}Mo"
-            f"{report['row_count']:>14,}{report['vessel_count']:>10,}"
-        )
-        try:
-            transform_day(con, lake, day, settings.work_dir)
-        except Exception:
-            log.exception("[BRONZE_TO_SILVER][FAILED] date=%s", day)
-            raise
-    try:
-        kpis = calculate_and_store(con, lake, settings)
-    except Exception:
-        log.exception("[SILVER_TO_GOLD][FAILED]")
-        raise
-    points = [item["points"] for item in kpis["points_per_vessel"]]
-    log.info(
-        "[KPI_SUMMARY] quai_h=%.2f mouvement_h=%.2f validite=%d/%d (%.2f%%) "
-        "navires=%d points_total=%d points_min=%d points_max=%d points_moyen_par_navire=%.1f",
-        kpis["total_quay_hours"],
-        kpis["total_moving_hours"],
-        kpis["data_quality"]["valid_rows"],
-        kpis["data_quality"]["rows_read"],
-        kpis["valid_data_percentage"],
-        len(points),
-        sum(points),
-        min(points, default=0),
-        max(points, default=0),
-        sum(points) / len(points) if points else 0.0,
-    )
-    for rank, vessel in enumerate(kpis["top_5_distance_km"], start=1):
-        log.info(
-            "[KPI_TOP_DISTANCE] rang=%d mmsi=%s distance_km=%.2f",
-            rank,
-            vessel["mmsi"],
-            vessel["distance_km"],
-        )
-    log.info("[PIPELINE][SUCCESS] Gold est enregistré dans PostgreSQL et prêt pour l'API")
+    log.info("[PIPELINE][SUCCESS] dates=%s Gold est à jour", len(results))
     return 0
 
 

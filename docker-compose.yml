@@ -29,16 +29,22 @@ services:
     restart: unless-stopped
 
   pipeline:
+    image: tanger-med-ais-pipeline:local
     build: ./services/pipeline
-    command: ["ingest"]
+    entrypoint: ["python", "-m", "ais_pipeline.prefect_runtime"]
     environment:
       AIS_START_DATE: ${AIS_START_DATE:-2025-01-01}
       AIS_END_DATE: ${AIS_END_DATE:-2025-01-01}
+      AIS_SCHEDULE_END_DATE: ${AIS_SCHEDULE_END_DATE:-2025-12-31}
+      AIS_PREFECT_CRON: ${AIS_PREFECT_CRON:-0 14 * * *}
+      AIS_PREFECT_TIMEZONE: ${AIS_PREFECT_TIMEZONE:-Africa/Casablanca}
       AIS_LAKE_URI: s3://${S3_BUCKET:-ais-lake}
       AIS_S3_ENDPOINT: http://seaweedfs:8333
       AIS_POSTGRES_DSN: postgresql://${POSTGRES_USER:-ais}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-ais}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-admin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-change-me}
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_LOGGING_ROOT_LEVEL: INFO
     volumes:
       - pipeline_work:/app/data/tmp
     depends_on:
@@ -46,7 +52,33 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    restart: "no"
+      prefect-server:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prefect-server:
+    image: tanger-med-ais-pipeline:local
+    entrypoint: ["prefect"]
+    command: ["server", "start", "--host", "0.0.0.0"]
+    environment:
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+      PREFECT_UI_API_URL: http://localhost:4200/api
+    ports:
+      - "4200:4200"
+    volumes:
+      - prefect_data:/root/.prefect
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   api:
     build: ./services/api
@@ -78,3 +110,4 @@ volumes:
   seaweed_data:
   postgres_data:
   pipeline_work:
+  prefect_data:

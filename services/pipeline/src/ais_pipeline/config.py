@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     base_url: str = "https://noaaocm.blob.core.windows.net/ais/csv2/csv2025"
     start_date: date = date(2025, 1, 1)
     end_date: date = date(2025, 1, 1)
+    schedule_end_date: date = date(2025, 12, 31)
     http_timeout_s: int = 60
 
     # --- Data lake : "data/lake" (disque local) ou "s3://ais-lake" (SeaweedFS) ---

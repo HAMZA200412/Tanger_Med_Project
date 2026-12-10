@@ -56,7 +56,7 @@ jobs:
         run: |
           docker compose -p tanger_med_project \
             --env-file /home/hamza/tanger_Med_Project/.env \
-            up -d --wait postgres seaweedfs api dashboard gateway
+            up -d --wait postgres seaweedfs prefect-server pipeline api dashboard gateway
 
       - name: Verify API
         run: |
