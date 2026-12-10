@@ -27,11 +27,6 @@ Les étapes et leurs logs sont visibles dans Prefect, en ouvrant une exécution 
 docker compose logs -f pipeline api dashboard
 ```
 
-Pour lancer manuellement depuis le terminal plutôt que depuis l'interface Prefect :
-
-```sh
-docker compose exec pipeline ais-pipeline ingest
-```
 
 ## Étapes du pipeline
 
